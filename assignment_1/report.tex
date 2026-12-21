@@ -1,0 +1,407 @@
+\documentclass[11pt,a4paper]{article}
+
+\usepackage[margin=2.0cm]{geometry}
+\usepackage{amsmath,amssymb}
+\usepackage{graphicx}
+\usepackage{subcaption}
+\usepackage{booktabs}
+\usepackage{multirow}
+\usepackage{float}
+\usepackage{xcolor}
+\usepackage{listings}
+\usepackage{caption}
+\usepackage{enumitem}
+\usepackage[hidelinks]{hyperref}
+
+\graphicspath{{figs/}}
+\captionsetup{font=small,labelfont=bf}
+\setlist{nosep,leftmargin=*}
+
+\definecolor{codebg}{RGB}{247,247,247}
+\definecolor{codecomment}{RGB}{0,128,0}
+\definecolor{codekw}{RGB}{0,0,160}
+\lstset{
+  language=Python,
+  basicstyle=\ttfamily\scriptsize,
+  keywordstyle=\color{codekw}\bfseries,
+  commentstyle=\color{codecomment},
+  stringstyle=\color{purple},
+  backgroundcolor=\color{codebg},
+  frame=single, rulecolor=\color{gray!60},
+  numbers=left, numberstyle=\tiny\color{gray}, numbersep=6pt,
+  breaklines=true, columns=fullflexible, keepspaces=true, showstringspaces=false,
+  tabsize=4, xleftmargin=1.5em, framexleftmargin=1.5em,
+  captionpos=t, aboveskip=6pt, belowskip=6pt
+}
+\renewcommand{\lstlistingname}{Code}
+
+% \figfull[extra label]{file}{width}{caption}; always labelled fig:<file>
+\newcommand{\figfull}[4][]{%
+  \begin{figure}[H]\centering\includegraphics[width=#3\linewidth]{#2}\caption{#4}\label{fig:#2}%
+  \if\relax\detokenize{#1}\relax\else\label{#1}\fi\end{figure}}
+
+\title{CS577 --- Robot Learning and Interaction\\Assignment 1: Dynamic Movement Primitives (DMPs)}
+\author{Sanghyeok Nam \quad 20265134}
+\date{}
+
+\begin{document}
+\maketitle
+
+% ==================================================================
+\section{Problem 1: Original DMPs}
+% ==================================================================
+
+\subsection{Minimum-jerk demonstration}\label{sec:p1mj}
+The demonstrations of Problem 1 are minimum-jerk trajectories. Minimizing $\int\dddot x^{\,2}dt$ gives $x^{(6)}=0$, where the progress $p$ goes from 0 to 1 with $u=t/T$. This is a 5th-order polynomial
+$p(u)$ with $p(0)=0,\ p(1)=1,\ \dot p(0)=\dot p(1)=\ddot p(0)=\ddot p(1)=0$:
+\begin{equation}
+  x(t)=x_0+(g-x_0)\,p(u),\quad p(u)=6u^5-15u^4+10u^3,\quad u=\tfrac tT. \label{eq:mj}
+\end{equation}
+Eq.~\eqref{eq:mj} is implemented with analytic derivatives in Code~\ref{code:mj} and visualized
+(Fig.~\ref{fig:p1_minjerk}).
+
+\lstinputlisting[caption={\texttt{min\_jerk()}: Eq.~\eqref{eq:mj} with analytic derivatives.},label=code:mj]{code/p1_minjerk.py}
+
+\figfull{p1_minjerk}{0.98}{Minimum-jerk trajectory $(-4,10,4)\to(4,4,4)$, $T=5$\,s. X-axis denotes time in seconds and
+y-axis denotes the quantity. Each dimension denotes $x$, $y$, and $z$ axes.}
+
+\subsection{A. Learning one trajectory}\label{sec:p1form}
+A 1-D minimum-jerk trajectory $0\to1$ (100 samples) is learned with 20 basis functions using the original
+DMP of the assignment.
+
+\medskip\noindent\textbf{Canonical System}
+\begin{equation}
+  \tau\dot s=-\alpha s \label{eq:can}
+\end{equation}
+\noindent\textbf{Nonlinear Function}
+\begin{equation}
+  f(s)=\frac{\sum_i w_i\,\psi_i(s)\,s}{\sum_i\psi_i(s)} \label{eq:f}
+\end{equation}
+\noindent\textbf{Transformation System}
+\begin{equation}
+  \tau\dot v=K(g-x)-Dv+(g-x_0)f,\qquad \tau\dot x=v \label{eq:orig-ts}
+\end{equation}
+
+Because the integrator uses the actual velocity $\dot x$, we substitute $v=\tau\dot x$ and $\dot v=\tau\ddot x$ into
+Eq.~\eqref{eq:orig-ts}, which gives the acceleration computed in \texttt{OriginalFormulation.acceleration()}
+(Code~\ref{code:orig}):
+\begin{equation}
+  \tau^2\ddot x=K(g-x)-D\tau\dot x+(g-x_0)f
+  \quad\Rightarrow\quad
+  \ddot x=\frac{K(g-x)-D\tau\dot x+(g-x_0)f}{\tau^2}. \label{eq:orig-acc}
+\end{equation}
+Solving Eq.~\eqref{eq:orig-acc} for $f$ gives the forcing term that reproduces a demonstration $(x,\dot x,\ddot x)$,
+\begin{equation}
+  f_{\text{target}}=\frac{\tau^2\ddot x-K(g-x)+D\tau\dot x}{g-x_0}, \label{eq:orig-ft}
+\end{equation}
+which is \texttt{OriginalFormulation.fs()} (Code~\ref{code:orig}). \texttt{learn()} calls it for every demonstration with its
+own start $x_0$ and goal $g$ (Code~\ref{code:learnw}); $\dot x$ and $\ddot x$ are finite differences computed by the template.
+Each basis then fits a local model $f\approx w_is$ to $f_{\text{target}}$ by locally weighted regression,
+\begin{gather}
+  \min_{w_i}\sum_t \psi_i(s_t)\big(f_{\text{target}}(t)-w_i s_t\big)^2
+  \;\Rightarrow\;
+  w_i=\frac{\sum_t\psi_i(s_t)\,s_t\,f_{\text{target}}(t)}{\sum_t\psi_i(s_t)\,s_t^2}, \notag\\
+  \mathbf w^\top=\frac{(\mathbf f_{\text{target}}\odot\mathbf s)^\top\Psi}{(\mathbf s\odot\mathbf s)^\top\Psi}, \label{eq:w}
+\end{gather}
+where $\Psi_{ti}=\psi_i(s_t)$ and the division is element-wise. The demonstrations are stacked along the time axis so that
+Eq.~\eqref{eq:w} is evaluated for all bases and dimensions by two matrix products (Code~\ref{code:learnw}). With the learned weights, the nonlinear function Eq.~\eqref{eq:f} is evaluated
+for all steps in \texttt{learn()} (Code~\ref{code:learnr}) and step by step in \texttt{plan()} (Code~\ref{code:plan}), and the
+state is integrated with
+\begin{equation}
+  \dot x_{t+1}=\dot x_t+\ddot x_t\,\Delta t,\qquad x_{t+1}=x_t+\dot x_{t+1}\,\Delta t, \label{eq:euler}
+\end{equation}
+where $\ddot x_t$ is Eq.~\eqref{eq:orig-acc}. The state is recorded before the update so that sample $t$ is aligned with the
+demonstration.
+
+\lstinputlisting[caption={\texttt{OriginalFormulation}: Eq.~\eqref{eq:orig-acc} and Eq.~\eqref{eq:orig-ft}.},label=code:orig]{code/orig_formulation.py}
+\lstinputlisting[caption={\texttt{learn()}: $f_{\text{target}}$, Eq.~\eqref{eq:orig-ft}, and vectorized weights, Eq.~\eqref{eq:w}.},label=code:learnw]{code/dmp_learn_weights.py}
+\lstinputlisting[caption={\texttt{learn()}: nonlinear function, Eq.~\eqref{eq:f}, and recovery of the demonstration, Eq.~\eqref{eq:euler}.},label=code:learnr]{code/dmp_learn_recover.py}
+\lstinputlisting[caption={\texttt{plan()}: reproduction with an arbitrary start and goal.},label=code:plan]{code/dmp_plan.py}
+
+Fig.~\ref{fig:p1a} shows the reproduction, the phase of Eq.~\eqref{eq:can} and the basis functions over the phase, and the
+learned $f$ against $f_{\text{target}}$ of Eq.~\eqref{eq:orig-ft}; the last two plots are added with the template functions \texttt{plot\_canonical\_sys()} and \texttt{plot\_f()}.
+The learned weights (identical in A and B) are listed in Table~\ref{tab:w1}.
+
+
+\begin{figure}[H]\centering
+  \begin{subfigure}[t]{0.245\linewidth}\includegraphics[width=\linewidth]{p1a_repro}\caption{Reproduction.}\end{subfigure}\hfill
+  \begin{subfigure}[t]{0.245\linewidth}\includegraphics[width=\linewidth]{p1a_phase}\caption{Phase $s$.}\end{subfigure}\hfill
+  \begin{subfigure}[t]{0.245\linewidth}\includegraphics[width=\linewidth]{p1a_basis}\caption{Basis functions $\psi_i(s)$.}\end{subfigure}\hfill
+  \begin{subfigure}[t]{0.245\linewidth}\includegraphics[width=\linewidth]{p1a_forcing}\caption{$f(s)$ and $f_{\text{target}}$.}\end{subfigure}
+  \caption{Problem 1-A.
+  (a) Horizontal: time step; vertical: position. Red dashed: demo; green: reproduction.
+  (b) Horizontal: sample index (200 samples over the movement); vertical: $s$.
+  (c) Horizontal: phase $s$ (inverse direction); vertical: activation of the 20 bases, dense near $s=0$.
+  (d) Horizontal: time step; vertical: $f$; solid: learned, dashed: target.}
+  \label{fig:p1a}
+\end{figure}
+
+\subsection{B. Adapting to different goals}\label{sec:p1b}
+As mentioned in Sec.~\ref{sec:p1form}, \texttt{plan()} (Code~\ref{code:plan}) integrates Eq.~\eqref{eq:orig-acc} from an
+arbitrary start to an arbitrary goal. The DMP of A is reproduced for ten goals with it (Code~\ref{code:p1b}). The result is shown in Fig.~\ref{fig:p1b_goals} and the
+weights in Table~\ref{tab:w1}.
+
+\lstinputlisting[caption={Problem 1-B: reproduction with ten goals.},label=code:p1b]{code/p1b_loop.py}
+
+\figfull{p1b_goals}{0.6}{Problem 1-B. Horizontal: time step; vertical: position. Red dashed: demonstration; green: ten
+reproductions for $g\in\{-2.5,\dots,2.0\}$; stars: goals.}
+
+\begin{table}[H]\centering\scriptsize
+\caption{Learned weights of Problem 1-A/B (20 basis functions).}\label{tab:w1}
+\begin{tabular}{l*{10}{r}}\toprule
+\input{tab_w1b.tex}
+\end{tabular}\end{table}
+
+\paragraph{Analysis.} Because the nonlinear function $f$ is multiplied by $g-x_0$ in Eq.~\eqref{eq:orig-acc}, the shape of the
+demonstration is kept for every goal. Since $f$ is also multiplied by the phase $s$ in
+Eq.~\eqref{eq:f}, its influence fades in the latter part of the movement, where the spring--damper term dominates and pulls the state to the goal (Fig.~\ref{fig:p1b_goals}).
+
+\subsection{C. Multiple demonstrations}
+Ten 2-D demonstrations with noisy start and goal ($\sigma=0.04$) are learned together. As mentioned in
+Sec.~\ref{sec:p1form}, \texttt{learn()} is already vectorized: $f_{\text{target}}$ of Eq.~\eqref{eq:orig-ft} is computed for all
+demonstrations at once and the weights of all bases and dimensions by Eq.~\eqref{eq:w} (Code~\ref{code:learnw}), and the
+nonlinear function Eq.~\eqref{eq:f} for all steps and dimensions (Code~\ref{code:learnr}). The reproduction is shown in
+Fig.~\ref{fig:p1c} and the weights in Table~\ref{tab:w1c}.
+
+\begin{figure}[H]\centering
+  \begin{subfigure}{0.48\linewidth}\includegraphics[width=\linewidth]{p1c_dim0}\caption{Dimension 0.}\end{subfigure}\hfill
+  \begin{subfigure}{0.48\linewidth}\includegraphics[width=\linewidth]{p1c_dim1}\caption{Dimension 1.}\end{subfigure}
+  \caption{Problem 1-C. Horizontal: time step; vertical: position. Red dashed: ten demonstrations; green: reproduction from the
+  mean start to the mean goal.}\label{fig:p1c}
+\end{figure}
+
+\begin{table}[H]\centering\scriptsize
+\caption{Learned weights of Problem 1-C (2 dimensions, 20 basis functions).}\label{tab:w1c}
+\begin{tabular}{l*{10}{r}}\toprule
+\input{tab_w1c.tex}
+\end{tabular}\end{table}
+
+\paragraph{Analysis.} The weights of dimensions 0 and 1 in Table~\ref{tab:w1c} are identical, and even identical to those of
+Sec.~\ref{sec:p1b} (Table~\ref{tab:w1}). The noise only moves the start and goal, and the noise is cancelled in  Eq.~\eqref{eq:orig-ft}:
+$f_{\text{target}}=\tau^2\ddot p-K(1-p)+D\tau\dot p$ for every demonstration and dimension. The noise therefore only changes the
+start and goal of the reproduction (means of the demonstrations).
+
+\subsection{D. Different goals with multiple demonstrations}
+The DMP of C is reproduced for ten goals $(g,g)$ (Code~\ref{code:p1d}, Fig.~\ref{fig:p1d}).
+
+\lstinputlisting[caption={Problem 1-D: reproduction with ten 2-D goals $(g,g)$.},label=code:p1d]{code/p1d_loop.py}
+
+\begin{figure}[H]\centering
+  \begin{subfigure}{0.48\linewidth}\includegraphics[width=\linewidth]{p1d_dim0}\caption{Dimension 0.}\end{subfigure}\hfill
+  \begin{subfigure}{0.48\linewidth}\includegraphics[width=\linewidth]{p1d_dim1}\caption{Dimension 1.}\end{subfigure}
+  \caption{Problem 1-D. Horizontal: time step; vertical: position. Red dashed: demonstrations; green: ten reproductions; stars:
+  goals.}\label{fig:p1d}
+\end{figure}
+
+\paragraph{Analysis.} As discussed in Sec.~\ref{sec:p1b}, each dimension keeps the demonstrated shape scaled by its own $g-x_0$ (flipped for
+negative goals) and reaches its goal as the spring--damper term takes over. Because both dimensions share the same weights
+(Table~\ref{tab:w1c}) and goals, the two dimensions give almost the same reproductions (Fig.~\ref{fig:p1d}).
+
+% ==================================================================
+\section{Problem 2: Improved DMPs}
+% ==================================================================
+
+\subsection{A. 2-D circular trajectory}\label{sec:p2form}
+The demonstration is a 2-D circular trajectory, learned with 30 basis functions by both the original DMP and the improved
+DMP. The canonical system Eq.~\eqref{eq:can} and the nonlinear function Eq.~\eqref{eq:f} are the same as in
+Sec.~\ref{sec:p1form}; only the transformation system is changed:
+\begin{equation}
+  \tau\dot v=K(g-x)-Dv-K(g-x_0)\,s+Kf,\qquad \tau\dot x=v. \label{eq:impr-ts}
+\end{equation}
+As in Eq.~\eqref{eq:orig-acc}, substituting $v=\tau\dot x$ and $\dot v=\tau\ddot x$ into Eq.~\eqref{eq:impr-ts} gives the
+acceleration computed in \texttt{ImprovedFormulation.acceleration()} (Code~\ref{code:impr}):
+\begin{equation}
+  \ddot x=\frac{K(g-x)-D\tau\dot x-K(g-x_0)s+Kf}{\tau^2}. \label{eq:impr-acc}
+\end{equation}
+Solving Eq.~\eqref{eq:impr-acc} for $f$ gives the target forcing term, which is computed in
+\texttt{ImprovedFormulation.fs()} (Code~\ref{code:impr}):
+\begin{equation}
+  f_{\text{target}}=\frac{\tau^2\ddot x+D\tau\dot x}{K}-(g-x)+(g-x_0)\,s. \label{eq:impr-ft}
+\end{equation}
+As mentioned in Sec.~\ref{sec:p1form}, \texttt{learn()} and \texttt{plan()} (Codes~\ref{code:learnw}--\ref{code:plan}) call
+these methods through the attribute \texttt{self.formulation}. Therefore the weights Eq.~\eqref{eq:w} and the integration Eq.~\eqref{eq:euler} are used
+without change.
+
+\lstinputlisting[caption={\texttt{ImprovedFormulation}: Eq.~\eqref{eq:impr-acc} and Eq.~\eqref{eq:impr-ft}.},label=code:impr]{code/impr_formulation.py}
+
+Both formulations reproduce the circle
+(Fig.~\ref{fig:p2a}); the weights are listed in Tables~\ref{tab:w2o} and \ref{tab:w2i}.
+
+\begin{figure}[H]\centering
+  \begin{subfigure}{0.48\linewidth}\includegraphics[width=\linewidth]{p2a_orig}\caption{Original DMP.}\end{subfigure}\hfill
+  \begin{subfigure}{0.48\linewidth}\includegraphics[width=\linewidth]{p2a_impr}\caption{Improved DMP.}\end{subfigure}
+  \caption{Problem 2-A. Horizontal: position $x$; vertical: position $y$. Red dashed: demonstration; green: reproduction; star:
+  goal.}\label{fig:p2a}
+\end{figure}
+
+\begin{table}[H]\centering\tiny
+\caption{Learned weights of the \textbf{original} DMP in Problem 2-A (2 dimensions, 30 basis functions).}\label{tab:w2o}
+\setlength{\tabcolsep}{1.6pt}
+\begin{tabular}{l*{10}{r}}\toprule
+\input{tab_w2o.tex}
+\end{tabular}\end{table}
+
+\begin{table}[H]\centering\tiny
+\caption{Learned weights of the \textbf{improved} DMP in Problem 2-A (2 dimensions, 30 basis functions).}\label{tab:w2i}
+\setlength{\tabcolsep}{1.6pt}
+\begin{tabular}{l*{10}{r}}\toprule
+\input{tab_w2i.tex}
+\end{tabular}\end{table}
+
+\paragraph{Analysis.} The original weights reach $|w|\approx9.6\times10^4$ (Table~\ref{tab:w2o}), while the improved ones reach
+only 48 (Table~\ref{tab:w2i}). This is because Eq.~\eqref{eq:orig-ft} divides by the small $g-x_0$, whereas
+Eq.~\eqref{eq:impr-ft} divides by $K$; for a closed curve ($g=x_0$) the original DMP cannot be learned at all.
+
+\subsection{B. Adapting to different goals}\label{sec:p2b}
+Three new goals are tested with both formulations using \texttt{plan()} (Code~\ref{code:p2b}, Fig.~\ref{fig:p2b}).
+
+\lstinputlisting[caption={Problem 2-B: three new goals for both formulations (added loop).},label=code:p2b]{code/p2b_loop.py}
+
+\begin{figure}[H]\centering
+  \begin{subfigure}{0.32\linewidth}\includegraphics[width=\linewidth]{p2b_g1_orig}\caption{Original, $g=(0.15,-0.12)$}\end{subfigure}\hfill
+  \begin{subfigure}{0.32\linewidth}\includegraphics[width=\linewidth]{p2b_g2_orig}\caption{Original, $g=(0.3,0.1)$}\end{subfigure}\hfill
+  \begin{subfigure}{0.32\linewidth}\includegraphics[width=\linewidth]{p2b_g3_orig}\caption{Original, $g=(0,0.3)$}\end{subfigure}\\[4pt]
+  \begin{subfigure}{0.32\linewidth}\includegraphics[width=\linewidth]{p2b_g1_impr}\caption{Improved, $g=(0.15,-0.12)$}\end{subfigure}\hfill
+  \begin{subfigure}{0.32\linewidth}\includegraphics[width=\linewidth]{p2b_g2_impr}\caption{Improved, $g=(0.3,0.1)$}\end{subfigure}\hfill
+  \begin{subfigure}{0.32\linewidth}\includegraphics[width=\linewidth]{p2b_g3_impr}\caption{Improved, $g=(0,0.3)$}\end{subfigure}
+  \caption{Problem 2-B. Horizontal: position $x$; vertical: position $y$ (scales differ). Red dashed: demonstration; green:
+  reproduction; star: new goal. Top: original; bottom: improved.}\label{fig:p2b}
+\end{figure}
+
+
+\paragraph{Analysis.} As mentioned in Sec.~\ref{sec:p1b}, the original DMP scales each axis by $(g-x_0)/(g_{\text{demo}}-x_0)$.
+Since $g_{\text{demo}}-x_0$ of the circle is small, a new goal makes this ratio large, negative or zero, and the circle is
+flipped, inflated or collapsed into a line (Fig.~\ref{fig:p2b}a--c). In the improved DMP, $f$ is multiplied by $K$ instead, so
+the learned shape does not depend on the goal, and the goal terms of Eq.~\eqref{eq:impr-ts} become
+\begin{equation}
+  K(g-x)-K(g-x_0)s=K\big(x_0+(g-x_0)(1-s)-x\big), \label{eq:impr-dev}
+\end{equation}
+where a spring attached to a point moving smoothly from $x_0$ to $g$. The circle therefore keeps its shape and bends gradually
+into the new goal (Fig.~\ref{fig:p2b}d--f).
+
+% ==================================================================
+\section{Problem 3: Baxter Robot}
+% ==================================================================
+
+\subsection{A. Joint-space demonstration}\label{sec:p3form}
+The demonstration is the MIME pouring motion. As in Sec.~\ref{sec:p2form}, the improved DMP of Eq.~\eqref{eq:impr-ts} is used
+with the same code (Codes~\ref{code:learnw}--\ref{code:plan} and \ref{code:impr}), applied to each dimension independently. In A,
+the DMPs are performed on the seven right-arm joint angles; in B and C, on the 7-D end-effector pose (position and quaternion).
+The seven joint DMPs reproduce the demonstration (Fig.~\ref{fig:p3a}a), and the reproduction is sent to the robot as joint position commands
+(Code~\ref{code:p3a}). The robot follows it with a small controller delay (Fig.~\ref{fig:p3a}b). Six frames of each rollout video
+are extracted with the added helper \texttt{plot\_frames()} in the notebook (Fig.~\ref{fig:p3a_frames}).
+
+\lstinputlisting[caption={Problem 3-A: following the reproduced joint trajectory.},label=code:p3a]{code/p3a_follow.py}
+
+\begin{figure}[H]\centering
+  \begin{subfigure}{0.49\linewidth}\includegraphics[width=\linewidth]{p3a_joint}\caption{Demonstration vs.\ DMP reproduction.}\end{subfigure}\hfill
+  \begin{subfigure}{0.49\linewidth}\includegraphics[width=\linewidth]{p3a_track}\caption{DMP command vs.\ simulated robot.}\end{subfigure}
+  \caption{Problem 3-A. Rows: joints $s_0,s_1,e_0,e_1,w_0,w_1,w_2$; vertical: joint angle [rad].
+  (a) Horizontal: time step; red: demonstration, blue: reproduction.
+  (b) Horizontal: control step; red: command, blue: robot.}\label{fig:p3a}
+\end{figure}
+
+\figfull{p3a_frames}{1.0}{Problem 3-A: motion sequence (\texttt{rollout\_A.mp4}, six frames, front camera). The right arm performs the
+pouring motion.}
+
+\subsection{B. Cartesian-space demonstration}\label{sec:p3b}
+The joint demonstration is converted to the end-effector pose by forward kinematics, and the reproduced pose is mapped back to
+joint angles by the damped-least-squares IK of the template:
+\begin{equation}
+  \mathbf x=[p_x,p_y,p_z,q_x,q_y,q_z,q_w]=\mathrm{FK}(\boldsymbol\theta),\qquad
+  \Delta\boldsymbol\theta=(J^\top J+\lambda^2 I)^{-1}J^\top \mathbf e . \label{eq:fkik}
+\end{equation}
+The FK is applied in Code~\ref{code:fk}, where the quaternion sign of the demonstration is also kept continuous since
+$\mathbf q$ and $-\mathbf q$ represent the same rotation. The DMP output is converted back by the IK in Code~\ref{code:ik}; the IK
+overwrites the simulator state, which is therefore saved and restored around it, and the previous solution warm-starts the IK.
+To compare the IK command with the simulated robot as in 3-A, the recorded joints \texttt{traj} and \texttt{traj\_des} are
+additionally returned from \texttt{problem\_3bc()} (last line of Code~\ref{code:p3sig}). The reproduced pose and the joint
+tracking are shown in Fig.~\ref{fig:p3b} and the motion in Fig.~\ref{fig:p3b_frames}.
+
+\lstinputlisting[caption={Problem 3-B: FK of the demonstration and quaternion sign continuity.},label=code:fk]{code/p3bc_fk.py}
+\lstinputlisting[caption={Problem 3-B/C: IK of the reproduced pose, Eq.~\eqref{eq:fkik}, and robot rollout.},label=code:ik]{code/p3bc_ik.py}
+
+\begin{figure}[H]\centering
+  \begin{subfigure}{0.49\linewidth}\includegraphics[width=\linewidth]{p3b_pose}\caption{Demonstration vs.\ DMP reproduction.}\end{subfigure}\hfill
+  \begin{subfigure}{0.49\linewidth}\includegraphics[width=\linewidth]{p3b_track}\caption{IK command vs.\ simulated robot.}\end{subfigure}
+  \caption{Problem 3-B. (a) Rows: end-effector $x,y,z$ [m] and $q_x,q_y,q_z,q_w$; horizontal: time step. Red: demonstration
+  (FK); blue: DMP reproduction. (b) Rows: joints $s_0,s_1,e_0,e_1,w_0,w_1,w_2$; vertical: joint angle [rad]; horizontal: control
+  step. Red: IK command; blue: robot.}\label{fig:p3b}
+\end{figure}
+
+\figfull{p3b_frames}{1.0}{Problem 3-B: motion sequence (\texttt{rollout\_B.mp4}); the same pouring motion as in 3-A.}
+
+\paragraph{Analysis.} The DMP reproduces the demonstrated pose (Fig.~\ref{fig:p3b}a), and the robot performs the same pouring
+motion as in 3-A (Fig.~\ref{fig:p3b_frames}). The robot lags the IK command more than in 3-A (Fig.~\ref{fig:p3b}b), because the
+command is updated less often while the robot moves only one control step per command, so fast changes such as the dip of $w_2$
+are smoothed out.
+
+\subsection{C. New goal: improved vs.\ original}\label{sec:p3c}
+The template goal is the final pose shifted by $+10$\,cm in $y$. An \texttt{enable\_improved} argument was added to
+\texttt{problem\_3bc()} (Code~\ref{code:p3sig}) so that the original DMP of Eq.~\eqref{eq:orig-ts} can be run with the same goal
+(Code~\ref{code:p3orig}). The reproduced poses and the joint tracking are compared in Fig.~\ref{fig:p3c} and the motions in
+Figs.~\ref{fig:p3c_impr_frames} and \ref{fig:p3c_orig_frames}.
+
+\lstinputlisting[linerange={1-1,33-34,89-89},numbers=none,caption={Added argument to switch the formulation and added return values in \texttt{problem\_3bc()} (excerpt).},label=code:p3sig]{code/p3bc_full.py}
+\lstinputlisting[caption={Added rollout of the original DMP with the same new goal.},label=code:p3orig]{code/p3c_original.py}
+
+\begin{figure}[H]\centering
+  \begin{subfigure}{0.49\linewidth}\includegraphics[width=\linewidth]{p3c_impr_pose}\caption{Improved DMP, demonstration vs.\ DMP.}\end{subfigure}\hfill
+  \begin{subfigure}{0.49\linewidth}\includegraphics[width=\linewidth]{p3c_impr_track}\caption{Improved DMP, IK command vs.\ robot.}\end{subfigure}\\[4pt]
+  \begin{subfigure}{0.49\linewidth}\includegraphics[width=\linewidth]{p3c_orig_pose}\caption{Original DMP, demonstration vs.\ DMP.}\end{subfigure}\hfill
+  \begin{subfigure}{0.49\linewidth}\includegraphics[width=\linewidth]{p3c_orig_track}\caption{Original DMP, IK command vs.\ robot.}\end{subfigure}
+  \caption{Problem 3-C, goal $+10$\,cm in $y$. Top: improved DMP; bottom: original DMP. (a, c) Rows: $x,y,z$ [m] and
+  $q_x,q_y,q_z,q_w$; horizontal: time step. Red: demonstration; blue: reproduction for the new goal. (b, d) Rows: joints
+  $s_0,\dots,w_2$; vertical: joint angle [rad]; horizontal: control step. Red: IK command; blue: robot.}\label{fig:p3c}
+\end{figure}
+
+\figfull{p3c_impr_frames}{1.0}{Problem 3-C, improved DMP: motion sequence (\texttt{rollout\_C.mp4}). Red circles: hand at frames 66 and 88.}
+\figfull{p3c_orig_frames}{1.0}{Problem 3-C, original DMP: motion sequence (\texttt{rollout\_C\_original.mp4}). Red circles: hand at frames 66 and 88.}
+
+\paragraph{Analysis.} Both formulations reach the new goal (the final hand pose after pouring). As mentioned in Sec.~\ref{sec:p2b}, the improved DMP keeps the
+demonstrated motion and shifts it gradually toward the new goal (Eq.~\eqref{eq:impr-dev}, Fig.~\ref{fig:p3c}a). The original DMP
+scales each axis by $(g-x_0)/(g_{\text{demo}}-x_0)$ as mentioned in Sec.~\ref{sec:p1b}, so the $y$ motion is stretched, and the
+$x$ motion also changes because its small $g-x_0$ amplifies a slight change of the goal (Fig.~\ref{fig:p3c}c). This is also visible in the red circles of
+Figs.~\ref{fig:p3c_impr_frames} and \ref{fig:p3c_orig_frames}.
+
+\subsection{Additional experiments}
+To compare the formulations directly, the demonstration, the improved DMP with the demonstrated goal, and both formulations with
+the new goal are plotted on the same axes, over time and in 3-D, with the added helper functions \texttt{make\_goal()},
+\texttt{dmp\_pose()}, \texttt{plot\_xyz()} and \texttt{plot\_3d()} in the notebook. They are applied to the template goal
+(Fig.~\ref{fig:p3x1}) and to a second goal additionally raised by $+10$\,cm in $z$, for which the robot rollouts are also recorded
+(Code~\ref{code:runs}, Figs.~\ref{fig:p3x2} and \ref{fig:p3x2frames}).
+
+
+\begin{figure}[H]\centering
+  \includegraphics[width=\linewidth]{p3x1_xyz}\\[2pt]
+  \includegraphics[width=0.4\linewidth]{p3x1_3d}
+  \caption{Goal $+10$\,cm in $y$. Top: end-effector $x,y,z$ [m] (vertical) over time step (horizontal). Bottom: 3-D path, axes
+  $x,y,z$ [m]. Red dashed: demo; gray: improved, demo goal (red star); blue: improved, new goal (black star); orange: original,
+  new goal; green: start.}\label{fig:p3x1}
+\end{figure}
+
+\lstinputlisting[caption={Robot rollouts for the second goal (videos and motion-sequence captures).},label=code:runs]{code/p3_added_runs.py}
+
+\begin{figure}[H]\centering
+  \includegraphics[width=\linewidth]{p3x2_xyz}\\[2pt]
+  \includegraphics[width=0.4\linewidth]{p3x2_3d}
+  \caption{Goal $+10$\,cm in $y$ and $z$. Axes and colors as in Fig.~\ref{fig:p3x1}.}\label{fig:p3x2}
+\end{figure}
+
+\begin{figure}[H]\centering
+  \begin{subfigure}{\linewidth}\includegraphics[width=\linewidth]{p3x2_frames_demo}\caption{Improved DMP, demonstrated goal (reference).}\end{subfigure}\\[3pt]
+  \begin{subfigure}{\linewidth}\includegraphics[width=\linewidth]{p3x2_frames_impr}\caption{Improved DMP, new goal.}\end{subfigure}\\[3pt]
+  \begin{subfigure}{\linewidth}\includegraphics[width=\linewidth]{p3x2_frames_orig}\caption{Original DMP, new goal.}\end{subfigure}
+  \caption{Motion sequences for the second goal. Red circles in (b) and (c): hand (frames 22--88) and final gripper position (frame 111).}\label{fig:p3x2frames}
+\end{figure}
+
+\paragraph{Analysis.} For the template goal, Fig.~\ref{fig:p3x1} shows on the same axes what was discussed in Sec.~\ref{sec:p3c}:
+the improved DMP (blue) follows the demonstration with a gradual offset, while the original DMP (orange) stretches it. The
+demonstrated hand ends below its start, so raising the goal by $+10$\,cm in $z$ reverses the sign of $g_z-x_{0,z}$. The original
+DMP therefore flips the $z$ profile and lifts the arm high (Fig.~\ref{fig:p3x2}), the same weakness as for the circle in
+Sec.~\ref{sec:p2b}. In the red circles of Fig.~\ref{fig:p3x2frames}, the forearm of the original DMP is raised to shoulder
+height during frames 22--88 (c), whereas the hand of the improved DMP stays low as in the pouring motion (b); at frame 111, both
+grippers end at the same position, the raised goal.
+
+
+\end{document}

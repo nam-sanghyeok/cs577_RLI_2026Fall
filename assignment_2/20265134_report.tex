@@ -1,0 +1,235 @@
+\documentclass[11pt,a4paper]{article}
+
+\usepackage[margin=2.0cm]{geometry}
+\usepackage{amsmath,amssymb}
+\usepackage{booktabs}
+\usepackage{float}
+\usepackage{xcolor}
+\usepackage{listings}
+\usepackage{caption}
+\usepackage{enumitem}
+\usepackage[hidelinks]{hyperref}
+
+\captionsetup{font=small,labelfont=bf}
+\setlist{nosep,leftmargin=*}
+
+\definecolor{codebg}{RGB}{247,247,247}
+\lstset{
+  basicstyle=\ttfamily\scriptsize,
+  backgroundcolor=\color{codebg},
+  frame=single, rulecolor=\color{gray!60},
+  breaklines=true, columns=fullflexible, keepspaces=true, showstringspaces=false,
+  xleftmargin=0.5em, framexleftmargin=0.5em,
+  aboveskip=6pt, belowskip=6pt
+}
+
+\title{CS577 --- Robot Learning and Interaction\\Assignment 2: PickPlace4BinCan}
+\author{Sanghyeok Nam \quad 20265134}
+\date{}
+
+\begin{document}
+\maketitle
+
+% ==================================================================
+\section{Overview}\label{sec:overview}
+% ==================================================================
+In this assignment, I gathered 440 keyboard-teleoperated demonstrations for PickPlace4BinCan task, and trained an LSTM model by \textbf{behavior cloning} (supervised learning) without any hand-written rules.
+
+\begin{itemize}
+  \item \textbf{Architecture.} I propose two-layer LSTM with 200 hidden units. The policy reads the 23-D low-dimensional observation as provided \texttt{stage2\_train\_bc.py} code, and a linear layer with $\tanh$ predicts a chunk of actions for next 8 timesteps. The policy executes the first 4 actions and predicts again. 
+  \item \textbf{Training.} Position actions in the demonstrations are clipped to the executed range $[-1,1]$, and zero actions at most 2 consecutive steps between same actions are filled. The loss is the mean squared error over the chunk. Adam (lr $10^{-4}$,
+  $\times0.3$ at 65\% and 90\% of training), 1200 epochs, batch 100, dropout 0.1, and observation noise of 0.05 standard deviations.
+  \item \textbf{Evaluation and selection.} All models are evaluated with \texttt{--all-bins} flag. Base models in \texttt{stage2\_train\_bc.py} and variations of my model were compared at epochs 600--1200 over 4,000 rollouts over 10 random seeds.
+  \item \textbf{Results.}
+  \begin{itemize}
+    \item Provided condition (\texttt{--all-bins --n-scenes 50 --seed 0 --horizon 500}): \textbf{100\% (200/200)}.
+    \item Seeds 0--49 $\times$ 100 scenes $\times$ 4 bins = 20,000 rollouts: \textbf{99.91\% (19,981/20,000)}.
+  \end{itemize}
+\end{itemize}
+
+% ==================================================================
+\section{Demonstrations}\label{sec:demos}
+% ==================================================================
+The demonstrations were collected with the keyboard using \texttt{stage1\_collect\_teleop.py}, which records 40 demonstrations per session (10 per bin). After running it 11 times (output dirs \texttt{demos\_4bin\_00}--\texttt{demos\_4bin\_10}), 440 demonstrations (110 per bin) were gathered. (396 training and 44 validation demonstrations)
+
+\begin{lstlisting}
+cd cs577_RLI_2026Fall/assignment_2/pick_place_4bin
+mkdir ../demos_4bin
+python stage1_collect_teleop.py --directory ../demos_4bin/demos_4bin_00 --episodes-per-bin 10
+(...) # repeat 01-09
+python stage1_collect_teleop.py --directory ../demos_4bin/demos_4bin_10 --episodes-per-bin 10
+python merge_demos.py # gather 11 demo.hdf5 files to single file
+\end{lstlisting}
+
+The recorded actions $a=(dx,dy,dz,dr_x,dr_y,dr_z,\mathit{grip})$ have three properties that motivate the preprocessing:
+\begin{itemize}
+  \item \textbf{Magnitudes of position actions.} Every non-zero position action is at least 3.75, and due to the key repeat, action values reach up to 112.5. The controller clips each dimension to $[-1,1]$ before execution, so the stored magnitude is not suitable for Behavior Cloning. (Refer to gotcha of \texttt{doc/3\_train\_policy.md})
+  \item \textbf{Rotation actions.} $dr_x,dr_y,dr_z$ are exactly 0 in every demonstration. The end effector was not rotated in the teleoperation environment, so I did not use rotation commands. (Refer to gotcha of \texttt{doc/3\_train\_policy.md})
+  \item \textbf{Short pauses.} There are some noises of zeros between the same keyboard commands. (e.g., \texttt{3.75 3.75 0.0 0.0 3.75 ...})
+\end{itemize}
+
+% ==================================================================
+\section{Method}\label{sec:method}
+% ==================================================================
+\paragraph{Observation and action.} The observation is the 23-D concatenation used by \texttt{stage2\_train\_bc.py}: \texttt{object} (10-dims), \texttt{goal} (4-dims one-hot vector), \texttt{robot0\_eef\_pos} (3-dims), \texttt{robot0\_eef\_quat} (4-dims), and \texttt{robot0\_gripper\_qpos} (2-dims). The policy predicts $(dx,dy,dz,\mathit{grip})$ and
+outputs $[dx,dy,dz,0,0,0,\mathit{grip}]$. Following gotchas in \texttt{doc/3\_train\_policy.md}, the rotation dimensions are dropped because the demonstrations contain no rotation signals.
+
+\paragraph{Preprocessing.} Each action is first clipped to the executed range $[-1,1]$. Then pauses between two moves in the same direction are filled with the preceding action if they last at most 2 steps (longer pauses are kept blank). 
+
+\paragraph{Action chunking.} For every step $t$ of a demonstration, the training target is the next $H=8$ actions $\mathbf Y_t=[\mathbf{a}_t,\dots,\mathbf a_{t+7}]$. For the last $H$ timesteps of the demonstration, the target repeats the last action. 
+
+\paragraph{Network.} I implemented three backbones:
+\begin{itemize}
+  \item \textbf{LSTM (ours)}: two layers with 200 hidden units (0.5M parameters).
+  \item \textbf{LSTM 400$\times$2}: LSTM of the size of stage-2 BC-RNN (2.0M parameters).
+  \item \textbf{MLP}: three layers of 512 hidden units with ReLU, taking 2-step observations (0.6M parameters).
+\end{itemize}
+Each backbone is followed by a linear layer of size $H\times4=32$ and a $\tanh$, which keeps every predicted value in $[-1,1]$ following robomimic, and the gripper is regressed together with the position. The LSTMs are trained on windows of 10 consecutive steps, starting from a zero hidden state. A GMM head (5 modes, minimum standard deviation 0.02, as in stage-2 BC-RNN-GMM) is also implemented for comparison.
+
+\paragraph{Loss.} The regression head minimizes the mean squared error between $\tanh(\mathbf{f_\theta})$ and $\mathbf{Y_t}$, averaged over the chunk and the window. For the GMM action head, loss function minimizes the negative log-likelihood of $\mathbf{Y_t}$.
+
+\paragraph{Regularization.} Dropout 0.1 is applied between the LSTM layers and before the output layer (after every layer of the MLP). During training, Gaussian noise with $\text{std} = 0.05 \times \text{(observation's std)}$ is added to the observation except for the 4-dim one-hot goal vector and the end-effector quaternion.
+
+% ==================================================================
+\section{Training}\label{sec:training}
+% ==================================================================
+\begin{table}[H]\centering\small
+\caption{Training settings.}\label{tab:train}
+\begin{tabular}{lp{0.78\linewidth}}\toprule
+Item & Value \\\midrule
+Optimizer & Adam, lr $10^{-4}$, $\times0.3$ at epochs 780 and 1080 (following \texttt{stage2\_train\_bc.py}) \\
+Length & 1200 epochs, batch 100 (double the 600-epoch of \texttt{stage2\_train\_bc.py}) \\
+Regularization & dropout 0.1, observation noise 0.05 std \\
+Checkpoints & save every 100 epochs \\\bottomrule
+\end{tabular}\end{table}
+
+\begin{lstlisting}
+cd cs577_RLI_2026Fall/assignment_2/pick_place_4bin
+python stage2_train_my_policy.py --dataset ../demos_4bin/demo_low_dim.hdf5 \
+  --backbone lstm --head reg --epochs 1200 --name ours_lstm_reg_1200
+# checkpoint saved in trained_models/ours_lstm_reg_1200/<timestamp>/
+cp trained_models/ours_lstm_reg_1200/<timestamp>/models/model_epoch_800.pth model.pth  # used by my_policy.py
+\end{lstlisting}
+
+Following \texttt{stage2\_train\_bc.py}, 25 rollouts are run every 50 epochs during training. In these rollouts, \texttt{env.reset()} leaves the initial end effector pose slightly twisted and the controller keeps that orientation as its initial goal. I found that the success of these rollouts decreases as training continues (e.g., 84.8\%, 67.2\% and 60.6\% at epochs 400, 800 and 1200). It is because the policy has no term that recovers the twisted wrist, and the demonstrations were collected without any wrist rotation so there is nothing in the data to learn such a recovery from. In \texttt{--all-bins} mode, this twisted initial pose is corrected with \texttt{reset\_to()} which straightens the wrist. Therefore, I evaluate and select the best checkpoint only with \texttt{--all-bins}, while ignoring the evaluations during training. This also follows the provided documents and instructions which requires \texttt{--all-bins} results. 
+
+% ==================================================================
+\section{Results}\label{sec:results}
+% ==================================================================
+
+\subsection{Comparison}\label{sec:comparison}
+All models below are trained for 1200 epochs on the same 440 demos (except Ours, 40 demos), and each checkpoint is evaluated with \texttt{--all-bins} over seeds 0--9 $\times$ 100 scenes $\times$ 4 bins = \textbf{4,000 rollouts}.
+\begin{itemize}
+  \item \textbf{Stage-2 BC-MLP / BC-RNN-GMM / BC-RNN}: the provided \texttt{stage2\_train\_bc.py} presets.
+  \item \textbf{Ours, GMM}: the GMM head instead of the regression head.
+  \item \textbf{Ours, 40 demos}: trained on 40 demonstrations (10 per bin) instead of 440.
+  \item \textbf{Ours, MLP}: the MLP backbone (512$\times$3, current and previous observations).
+  \item \textbf{Ours, LSTM 400$\times$2}: the LSTM at the size of the stage-2 BC-RNN. (2.0M parameters)
+  \item \textbf{Ours, exec 2}: executes 2 instead of 4 actions of each plan before planning again.
+  \item \textbf{Ours, seed 577}: Ours trained with a different random seed.
+  \item \textbf{Ours}: the LSTM smaller than stage-2 BC-RNN. (0.5M parameters)
+\end{itemize}
+
+\begin{table}[H]\centering\small
+\caption{Success rate [\%] over 4,000 \texttt{--all-bins} rollouts per checkpoint (seeds 0--9).
+$\dagger$: The final model over seeds 0--49 $\times$ 100 scenes $\times$ 4 bins = 20,000 rollouts per checkpoint.}\label{tab:comp}
+\begin{tabular}{lrrrr|r}\toprule
+Model & Epoch 600 & 800 & 1000 & 1200 & Best \\\midrule
+Stage-2 BC-MLP & 2.08 & 2.50 & 2.65 & 2.97 & 2.97 \\
+Stage-2 BC-RNN-GMM & 16.45 & 21.80 & 23.10 & 22.65 & 23.10 \\
+Stage-2 BC-RNN & 40.02 & 51.98 & 53.20 & 54.05 & 54.05 \\
+Ours, GMM & 84.60 & 86.50 & 88.48 & 87.78 & 88.48 \\
+Ours, 40 demos & 91.30 & 93.08 & 93.15 & 93.10 & 93.15 \\
+Ours, MLP & 98.62 & 98.65 & 98.38 & 98.55 & 98.65 \\
+Ours, LSTM 400$\times$2 & 98.60 & 99.70 & 99.67 & 99.62 & 99.70 \\
+Ours, exec 2 & 99.65 & \textbf{99.90} & 99.83 & 99.72 & 99.90 \\
+Ours, seed 577 & 99.75 & 99.80 & 99.72 & \textbf{99.90} & 99.90 \\
+\textbf{Ours} & 99.78 & 99.85 & \textbf{99.90} & 99.80 & 99.90 \\\midrule
+\textit{Ours, 50 seeds}$^\dagger$ & \textit{99.78} & \textbf{\textit{99.91}} & \textit{99.87} & \textit{99.84} & \textit{99.91} \\\bottomrule
+\end{tabular}\end{table}
+
+\paragraph{Selection.} The best three models reach 99.90\%, and the differences among the
+top checkpoints are only a few failures, which 4,000 rollouts cannot resolve. I therefore evaluated the four checkpoints of the base model (Ours) over 50 seeds each, and selected \textbf{epoch 800} (99.91\%, 19,981/20,000).
+
+\paragraph{Analysis.}
+\begin{itemize}
+  \item \textbf{Training vs.\ architecture.} Stage-2 BC-RNN reaches 54.05\% and Ours, LSTM 400$\times$2 reaches 99.7\%, so most of the gap comes from the preprocessing and training rather than the network. Stage-2 BC regresses unclipped action targets of up to 112.5 with a $\tanh$ output bounded by 1.
+  \item \textbf{Action head.} Although \texttt{doc/3\_train\_policy.md} suggests a distributional head for the bang-bang position actions, the regression head is clearly better than the GMM head (99.90\% vs.\ 88.48\%). The same holds for the stage-2 baselines (54.05\% vs.\ 23.10\%).
+  \item \textbf{Backbone and size.} The LSTM is better than the MLP (99.90\% vs.\ 98.65\%), and the larger LSTM 400$\times$2  does not help and converges more slowly (98.60\% at epoch 600).
+  \item \textbf{Data.} The success drops to 93.15\% with 40 demos, so the number of demonstrations matters.
+  \item \textbf{Training seed.} Training with a different seed gives a similar success rate (99.90\%), so the training procedure is not sensitive to the random seed.
+  \item \textbf{Chunk execution.} Executing 2 instead of 4 actions of each plan gives a similar success rate (99.90\%), so how often the policy re-plans has little effect.
+  \item \textbf{Epochs.} For the strong models, epoch 600 is usually the lowest and epochs 800--1200 are similar.
+\end{itemize}
+
+\subsection{Final model}\label{sec:final}
+\begin{table}[H]\centering\small
+\caption{Confusion matrices of the final model (lstm backbone, regression action head, epoch 800); rows: commanded bin, columns: achieved bin.}\label{tab:conf}
+\footnotesize\setlength{\tabcolsep}{4pt}
+\begin{minipage}[t]{0.48\linewidth}\centering
+\begin{tabular}{lrrrrr}\toprule
+ & bin0 & bin1 & bin2 & bin3 & none \\\midrule
+bin 0 (back-left) & 50 & 0 & 0 & 0 & 0 \\
+bin 1 (front-left) & 0 & 50 & 0 & 0 & 0 \\
+bin 2 (back-right) & 0 & 0 & 50 & 0 & 0 \\
+bin 3 (front-right) & 0 & 0 & 0 & 50 & 0 \\\bottomrule
+\end{tabular}\\[3pt]
+(a) Seed 0, 50 scenes: 200/200 = 100\%.
+\end{minipage}\hfill
+\begin{minipage}[t]{0.48\linewidth}\centering
+\begin{tabular}{lrrrrr}\toprule
+ & bin0 & bin1 & bin2 & bin3 & none \\\midrule
+bin 0 (back-left) & 4,997 & 0 & 0 & 0 & 3 \\
+bin 1 (front-left) & 0 & 4,996 & 0 & 0 & 4 \\
+bin 2 (back-right) & 2 & 0 & 4,997 & 0 & 1 \\
+bin 3 (front-right) & 0 & 5 & 1 & 4,991 & 3 \\\bottomrule
+\end{tabular}\\[3pt]
+(b) Seeds 0--49, 100 scenes: 19,981/20,000 = 99.91\%.
+\end{minipage}
+\end{table}
+
+\begin{lstlisting}
+cd cs577_RLI_2026Fall/assignment_2/pick_place_4bin
+
+# Table 3(a)
+python stage3_evaluate.py --policy my_policy.py --all-bins --n-scenes 50 --seed 0 --horizon 500
+
+# Table 3(b)
+for s in $(seq 0 49); do
+  python stage3_evaluate.py --policy my_policy.py --all-bins --n-scenes 100 --seed $s --horizon 500
+done
+\end{lstlisting}
+
+
+% ==================================================================
+\section{Submission}\label{sec:submission}
+% ==================================================================
+
+All submitted files are placed as below in the repository, and every command is run from \texttt{pick\_place\_4bin/}:
+\begin{lstlisting}
+assignment_2/
+|-- demos_4bin/
+|   |-- demos_4bin_00/demo.hdf5     # 40 demos
+|   |-- (...)
+|   |-- demos_4bin_10/demo.hdf5     # 40 demos
+|   |-- demo.hdf5                   # merged 440 demos
+|   `-- demo_low_dim.hdf5           # low-dim obs for the merged 440 demos
+`-- pick_place_4bin/
+    |-- stage1_collect_teleop.py, stage2_train_bc.py, stage3_evaluate.py, ...   # provided
+    |-- merge_demos.py
+    |-- stage2_train_my_policy.py
+    |-- my_policy.py
+    |-- model.pth
+    `-- requirements.txt
+\end{lstlisting}
+
+\begin{itemize}
+  \item \texttt{merge\_demos.py}: merges the 11 session files and prepares the dataset (Sec.~\ref{sec:demos}).
+  \item \texttt{demo.hdf5} / \texttt{demo\_low\_dim.hdf5}: captured demonstrations and low dimension observations.
+  \item \texttt{my\_policy.py}: \texttt{make\_policy()} loads \texttt{model.pth} from the same folder and returns the policy runner.
+  \item \texttt{stage2\_train\_my\_policy.py}: training script and the network/policy definition shared by training and evaluation. 
+  \item \texttt{model.pth}: weights and configuration of the selected checkpoint (LSTM backbone, regression action head, epoch 800).
+  \item \texttt{requirements.txt} (empty): no additional packages required. \texttt{doc/1\_install.md} is sufficient for training, inference and evaluation.
+\end{itemize}
+
+\end{document}

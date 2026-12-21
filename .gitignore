@@ -12,4 +12,15 @@ kuka_model_*.zip
 */robomimic_data/
 assignment_1/dataset/
 *.mp4
-trained_models/
+trained_models*/
+
+# assignment_2: experiment / eval scripts and logs, per-session low-dim leftovers
+assignment_2/pick_place_4bin/*.sh
+assignment_2/pick_place_4bin/*.out
+assignment_2/pick_place_4bin/*.log
+assignment_2/demos_4bin/demos_4bin_*/demo_low_dim.hdf5
+
+# local clones of robosuite / robomimic
+checkout/
+assignment_2/demos_4bin/demo.hdf5
+assignment_2/demos_4bin/demo_low_dim.hdf5
